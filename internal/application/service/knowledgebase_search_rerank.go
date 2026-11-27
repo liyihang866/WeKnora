@@ -72,10 +72,18 @@ func (s *knowledgeBaseService) HybridSearchWithRerank(ctx context.Context,
 		}
 		out := &types.RetrievalResult{Results: results}
 		if params.Rerank != nil {
+			// HybridSearch appends context-enrichment rows (parent / nearby /
+			// relation, match_type 2/4/5) after the ranked primary rows. The
+			// rerank diagnostics describe the primary rows on every path, so
+			// both counts keep the meaning they have when rerank runs:
+			// candidate_count is the pool rerank would run on and result_count
+			// what that stage would keep — the primary rows, never the
+			// enrichment rows, and len(data) can exceed both.
+			primary := countPrimaryResults(results)
 			out.Meta.Rerank = &types.RerankDiagnostics{
 				Outcome:        types.RerankOutcomeDisabled,
-				CandidateCount: len(results),
-				ResultCount:    len(results),
+				CandidateCount: primary,
+				ResultCount:    primary,
 			}
 		}
 		return out, nil
@@ -136,6 +144,9 @@ func (s *knowledgeBaseService) HybridSearchWithRerank(ctx context.Context,
 
 	final := s.rerankCandidates(modelCtx, modelID, params.QueryText, candidates, threshold, topK,
 		reranking.ImageKeepScoreFor(params.VectorThreshold), diag)
+	// result_count is set before enrichRerankedResults appends the context
+	// rows (parent / nearby / relation), so it counts the rows rerank kept,
+	// never the enrichment rows added afterwards.
 	diag.ResultCount = len(final)
 	logger.Infof(ctx, "Hybrid search rerank: kb=%s model=%s(%s) outcome=%s candidates=%d results=%d",
 		secutils.SanitizeForLog(id), modelID, modelSource, diag.Outcome, len(candidates), len(final))
@@ -149,6 +160,24 @@ func (s *knowledgeBaseService) HybridSearchWithRerank(ctx context.Context,
 		return nil, err
 	}
 	return out, nil
+}
+
+// countPrimaryResults counts the rows of an assembled result set that are
+// ranked primary results: everything that is not a context-enrichment row
+// (parent, nearby or relation chunk, match_type 2/4/5). meta.rerank
+// diagnostics report this count as result_count ("rows the ranked pipeline
+// kept") on every path that emits it, and on the rerank-disabled path also
+// as candidate_count (the pool rerank would run on — enrichment rows are
+// never candidates, they are added after the stage whose diagnostics these
+// are), while data additionally carries the enrichment rows.
+func countPrimaryResults(results []*types.SearchResult) int {
+	count := 0
+	for _, result := range results {
+		if result != nil && !result.MatchType.IsContextEnrichment() {
+			count++
+		}
+	}
+	return count
 }
 
 // rerankCandidates reranks candidates with modelID and returns at most topK

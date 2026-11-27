@@ -252,7 +252,7 @@ curl -X PUT $BASE/api/v1/knowledge-bases/kb-1/pin -H "Authorization: Bearer $TOK
 | `4` | 父块扩展：继承命中行的 `score` |
 | `5` | 关系块扩展：`score` 为 0 |
 
-主结果（0/1）受 `match_count` 限制；上下文扩展行（2/4/5）追加在主结果之后、不受 `match_count` 限制，所以 `data` 的总行数可能大于 `match_count`。
+主结果（0/1）受 `match_count` 限制；上下文扩展行（2/4/5）追加在主结果之后、不受 `match_count` 限制，所以 `data` 的总行数可能大于 `match_count`。带 rerank 时 `meta.rerank.result_count` 只统计主结果行，不含扩展行。
 
 请求体里的未知字段会被静默忽略：写错参数名（例如把返回条数写成 `limit`）不会报 400，也不会生效；正确的参数名以本表为准。
 

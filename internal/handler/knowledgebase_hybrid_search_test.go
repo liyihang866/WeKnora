@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,9 @@ type hybridSearchTestService struct {
 	rerankCalls  int
 	searchParams types.SearchParams
 	results      []*types.SearchResult
+	// rerankRetrieval, when set, is returned verbatim by HybridSearchWithRerank
+	// so tests can pin the meta.rerank ↔ data relationship.
+	rerankRetrieval *types.RetrievalResult
 }
 
 func (s *hybridSearchTestService) GetKnowledgeBaseByID(_ context.Context, id string) (*types.KnowledgeBase, error) {
@@ -46,6 +50,9 @@ func (s *hybridSearchTestService) HybridSearchWithRerank(
 ) (*types.RetrievalResult, error) {
 	s.rerankCalls++
 	s.searchParams = params
+	if s.rerankRetrieval != nil {
+		return s.rerankRetrieval, nil
+	}
 	return &types.RetrievalResult{
 		Results: []*types.SearchResult{{ID: "c1", Score: 0.8}},
 		Meta: types.RetrievalMeta{Rerank: &types.RerankDiagnostics{
@@ -188,6 +195,90 @@ func TestHybridSearchAcceptsPrecomputedVectorWithoutQueryText(t *testing.T) {
 	}
 	if !svc.searchParams.DisableKeywordsMatch || svc.searchParams.DisableVectorMatch {
 		t.Fatalf("expected vector-only params, got %+v", svc.searchParams)
+	}
+}
+
+// TestHybridSearchResponseKeepsContextRowsBeyondMatchCount pins the response
+// contract of the enrichment stage: with match_count=2 the API can answer 3
+// rows and meta.rerank.result_count=2. Two
+// ranked hits plus one nearby-chunk context row is that exact shape: the
+// handler passes rows and diagnostics through verbatim — it must not strip,
+// resort or recount them — and the body exposes match_type so clients can
+// tell context rows (2/4/5, score 0 for nearby) from ranked hits (0/1).
+func TestHybridSearchResponseKeepsContextRowsBeyondMatchCount(t *testing.T) {
+	svc := &hybridSearchTestService{
+		rerankRetrieval: &types.RetrievalResult{
+			Results: []*types.SearchResult{
+				{ID: "hit-1", MatchType: types.MatchTypeEmbedding, Score: 0.9},
+				{ID: "hit-2", MatchType: types.MatchTypeKeywords, Score: 0.8},
+				{ID: "nearby", MatchType: types.MatchTypeNearByChunk, Score: 0},
+			},
+			Meta: types.RetrievalMeta{Rerank: &types.RerankDiagnostics{
+				Applied: true, Outcome: types.RerankOutcomeOK, ModelID: "rr-1",
+				CandidateCount: 24, ResultCount: 2,
+			}},
+		},
+	}
+	response := performHybridSearchRequest(svc,
+		`{"query_text":"q","match_count":2,"rerank":{"model_id":"rr-1"}}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", response.Code, response.Body.String())
+	}
+
+	var body struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			ID        string  `json:"id"`
+			MatchType int     `json:"match_type"`
+			Score     float64 `json:"score"`
+		} `json:"data"`
+		Meta struct {
+			Rerank struct {
+				ResultCount int `json:"result_count"`
+			} `json:"rerank"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v\nbody=%s", err, response.Body.String())
+	}
+	if len(body.Data) != 3 {
+		t.Fatalf("expected 2 ranked rows + 1 context row, got %d: %s", len(body.Data), response.Body.String())
+	}
+	wantTypes := map[string]int{"hit-1": 0, "hit-2": 1, "nearby": 2}
+	for _, row := range body.Data {
+		if wantTypes[row.ID] != row.MatchType {
+			t.Fatalf("row %s: match_type = %d, want %d", row.ID, row.MatchType, wantTypes[row.ID])
+		}
+	}
+	if body.Data[2].Score != 0 {
+		t.Fatalf("nearby row score = %v, want 0", body.Data[2].Score)
+	}
+	if body.Meta.Rerank.ResultCount != 2 {
+		t.Fatalf("result_count = %d, want the 2 rows rerank kept (context row excluded)",
+			body.Meta.Rerank.ResultCount)
+	}
+}
+
+// TestHybridSearchIgnoresUnknownJSONFields documents the lenient-decoding
+// decision: the request decoder stays lenient, so a misspelled or foreign
+// field (for example "limit" sent while expecting the match_count behavior)
+// neither errors nor takes effect. The parameter names are pinned by the docs
+// and the agent schema instead; rejecting unknown fields here would 400 existing
+// clients that send extra keys.
+func TestHybridSearchIgnoresUnknownJSONFields(t *testing.T) {
+	svc := &hybridSearchTestService{}
+	response := performHybridSearchRequest(svc,
+		`{"query_text":"q","limit":5,"top_k":7,"unexpected":{"nested":true}}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("unknown fields must not fail the request, got %d body=%s",
+			response.Code, response.Body.String())
+	}
+	if svc.searchCalls != 1 {
+		t.Fatalf("expected one HybridSearch call, got %d", svc.searchCalls)
+	}
+	if svc.searchParams.MatchCount != 0 {
+		t.Fatalf("match_count = %d, want 0: no known field may be filled by an unknown name",
+			svc.searchParams.MatchCount)
 	}
 }
 

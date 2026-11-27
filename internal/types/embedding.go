@@ -15,7 +15,13 @@ const (
 	ImageSourceType
 )
 
-// MatchType represents the type of matching algorithm
+// MatchType represents the type of matching algorithm.
+//
+// Values 0 and 1 (embedding, keywords) mark the ranked primary results of a
+// retrieval API call: they are what match_count counts. Values 2, 4 and 5
+// mark context-enrichment rows that result assembly appends after the
+// primary results (see IsContextEnrichment): they are context, not hits, and
+// are not counted against match_count.
 type MatchType int
 
 const (
@@ -30,6 +36,21 @@ const (
 	MatchTypeDirectLoad   // Deprecated: reserved to preserve serialized enum values
 	MatchTypeDataAnalysis // 数据分析匹配类型
 )
+
+// IsContextEnrichment reports whether a match type marks a context row that
+// result assembly appends after the ranked primary results of a search:
+// nearby chunks (2, the previous/next chunk of a hit, score 0), parent
+// chunks (4, inheriting the hit's score) and relation chunks (5, score 0).
+// These rows ride outside match_count, so a retrieval response can hold more
+// rows than the requested match_count.
+func (m MatchType) IsContextEnrichment() bool {
+	switch m {
+	case MatchTypeNearByChunk, MatchTypeParentChunk, MatchTypeRelationChunk:
+		return true
+	default:
+		return false
+	}
+}
 
 // IndexInfo contains information about indexed content
 type IndexInfo struct {

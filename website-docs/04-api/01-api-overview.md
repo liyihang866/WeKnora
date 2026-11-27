@@ -322,7 +322,7 @@ rerank 模型加载失败或调用出错时，请求不会失败，而是按召�
 | `model_id` / `model_source` | 使用的模型，以及它从哪来：`request`（请求指定）、`tenant`（空间配置）、`auto`（自动选择） |
 | `threshold` / `effective_threshold` | 请求的阈值，以及降级后实际使用的阈值 |
 | `top_score` | 候选中的最高模型分 |
-| `candidate_count` / `result_count` | 送去 rerank 的候选数 / 返回条数 |
+| `candidate_count` / `result_count` | 送去 rerank 的候选数 / rerank 保留的主结果条数（不含上下文扩展行；`data` 里追加的父块/邻近块/关系块行不计入，总行数可能大于 `result_count`） |
 | `error` | `model_error`、`model_unavailable` 时的错误信息 |
 
 | `outcome` | 含义 |
